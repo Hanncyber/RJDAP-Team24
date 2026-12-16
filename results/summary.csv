@@ -1,0 +1,9 @@
+scenario,metric,min,median,max
+baseline,total_completion_time_ms,527.313,595.037,626.006
+baseline,reassigned_task_count,0,0,0
+baseline,duplicate_results_dropped,0,0,0
+baseline,worker_idle_time_ms,95.367,114.379,128.762
+worker_crash,total_completion_time_ms,762.961,946.6,959.988
+worker_crash,reassigned_task_count,3,4,4
+worker_crash,duplicate_results_dropped,0,0,0
+worker_crash,worker_idle_time_ms,193.281,342.328,356.744

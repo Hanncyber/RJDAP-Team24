@@ -1,0 +1,2 @@
+total_completion_time_ms,reassigned_task_count,duplicate_results_dropped,tasks_completed,wrong_results,malformed_packets,workers_joined
+527.313,0,0,1000,0,0,4

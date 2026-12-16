@@ -30,18 +30,22 @@ class TaskQueue:
         return self.tasks[tid], self.attempts[tid]
 
     def requeue(self, task_id):
-        #Put a task back at the front (used later for timeouts and worker crashes).
-        if task_id not in self.done:
-            self.pending.appendleft(task_id)
+        # put a timed-out or crashed task back at the front
+        if task_id in self.done or task_id in self.pending:
+            return False
+        self.pending.appendleft(task_id)
+        return True
 
     def is_known(self, task_id):
         return task_id in self.tasks
 
     def mark_done(self, task_id):
-       #Record an accepted result. Returns True the first time, False for a duplicate.
+        # record an accepted result; returns True the first time, False for a duplicate
         if task_id in self.done:
             return False
         self.done.add(task_id)
+        if task_id in self.pending:
+            self.pending.remove(task_id)
         return True
 
     @property

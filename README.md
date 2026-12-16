@@ -1,8 +1,8 @@
-# RMSH 
+# RMSH
 ## Reliable Job Dispatch & Aggregation Protocol over UDP
 
 **Computer Networks Major Task — Fall 2026**  
-**Project 2 (RJDAP) | Phase 1: Prototype**
+**Project 2 (RJDAP) | Phase 2: Feature Completion & Tests**
 
 ### Team Members
 
@@ -14,181 +14,154 @@
 | Mohamed Kareem Kamal | 24P0047 |
 
 ### Demo Video
-**Video link:** https://drive.google.com/file/d/1SuUitVlP0ghvRC18MpxdOu7pvuG7o15W/view?usp=sharing
+**Phase 1 Video link:** https://drive.google.com/file/d/1SuUitVlP0ghvRC18MpxdOu7pvuG7o15W/view?usp=sharing
 
 ---
 
 ## 1. Project Overview
 
-RMSH is a custom application-layer protocol built on UDP for reliable job dispatch and result aggregation.
+RMSH is a custom application-layer protocol over UDP for reliable job dispatch and result aggregation.
 
-A central **Command Hub (server)** distributes small hash-search tasks to **Worker clients**. Each Worker processes its assigned task and returns the result to the Hub. The protocol uses acknowledgements, retransmissions, and duplicate-result suppression to improve reliability and ensure each result is accepted and counted only once.
+A central **Command Hub (server)** distributes stateless SHA-256 hash-search tasks to a pool of **Worker clients**. Each Worker computes its task and returns the result to the Hub.
 
-The Phase 1 prototype demonstrates:
+Phase 2 implements all mandatory RJDAP features:
 
-- **Initialization (INIT):** `WORKER_JOIN` and `JOIN_ACK`
-- **Data exchange (DATA):** `TASK_DISPATCH`, `TASK_RESULT`, and `ACK_RESULT`
-- **Logging:** Packet events and accepted task results are recorded in CSV files.
+- **Initialization & Data Exchange:** `WORKER_JOIN`, `JOIN_ACK`, `HEARTBEAT`, `TASK_DISPATCH`, `TASK_RESULT`, and `ACK_RESULT`
+- **Exactly-Once Result Delivery:** Duplicate suppression keyed by `Task_ID` across retries and reassignments
+- **Timeout-Based Task Reassignment:** In-flight tasks are requeued with `Attempt_Num + 1` and dispatched to another alive Worker on timeout
+- **Worker Crash Detection:** Missed heartbeats (or repeated task timeouts) mark a Worker dead and immediately reassign its task
+- **Compute-Aware Adaptive Timeout:** Workers report compute time in `TASK_RESULT` (`FLAG_COMPUTE_TIME`); the Hub maintains per-Worker `SRTT` and `RTTDEV` to adapt the reassignment timeout
+- **Payload Fragmentation & Reassembly:** Payloads larger than 512 bytes are split using `FLAG_FRAGMENT` and a 2-byte fragment header (`Frag_Index`, `Frag_Count`), reassembled at the receiver, and expired on timeout
+- **Metrics & Logging:** Per-packet CSV logs plus `total_completion_time_ms`, `reassigned_task_count`, `duplicate_results_dropped`, and `worker_idle_time_ms`
 
 ## 2. Requirements
 
-- **Python:** 3.8 or newer (developed with Python 3.13).
-- **Dependencies:** Python standard library only; no additional packages are required.
+- **Python:** 3.8 or newer (Python standard library only; no external packages required)
+- **Windows testing:** [Wireshark](https://www.wireshark.org/) (with Npcap) for `.pcap` captures and [Clumsy](https://jagt.github.io/clumsy/) for loss/delay injection
+- **Linux testing:** `tc` (`iproute2` / `netem`) and `tcpdump`
 
 ## 3. Project Structure
 
 ```text
-protocol/   Header encoding, message types, payloads, CRC32 checksums, and CSV logging
-server/     Command Hub, task queue, and Worker registry
-worker/     Worker client and hash-search computation
-tests/      Automated baseline and protocol/result tests
-logs/       CSV packet-event and task-result logs
-captures/   Packet captures (.pcap), when generated
+protocol/   Header encoding, fragmentation/reassembly, message types, CRC32, CSV logger
+server/     Command Hub, task queue, worker registry, adaptive timeout & reassignment
+worker/     Worker client, hash-search computation, idle-time tracking
+tests/      Protocol tests, baseline script, result verifier, 4-scenario experiment runner
+scripts/    Linux tc/netem setup and automated experiment runner
+logs/       Single-run CSV logs (baseline / manual runs)
+results/    5-run experiment logs, per-scenario runs.csv, and min/median/max summary.csv
+captures/   Wireshark / tcpdump packet captures (.pcap)
 docs/       Project proposal and Mini-RFC
 ```
 
-## 4. Quick Start: Automated Baseline Test
+## 4. Quick Start & Unit Tests
 
-Run the baseline test from the **project root directory** (the directory containing this README).
+Run all commands from the **project root directory**.
 
 ```bash
+python -m tests.test_protocol
 python tests/baseline.py
 ```
 
-On Linux or macOS, use `python3` if `python` does not point to Python 3.
+`tests/test_protocol.py` verifies header packing/unpacking, CRC32 corruption detection, timed results (`FLAG_COMPUTE_TIME`), and payload fragmentation/reassembly (out-of-order, duplicate fragments, and timeout expiry).
 
-The automated baseline starts the server and four Workers on localhost, processes 1,000 tasks, and checks the results.
+`tests/baseline.py` starts 1 server and 4 workers on localhost for 1,000 tasks and verifies zero duplicate executions and 100% correct results.
 
-**Expected success message:**
+## 5. Running All 4 Test Scenarios (Windows + Wireshark + Clumsy)
 
-```text
-PASS: all 1000 tasks completed correctly, zero duplicate executions
+Use `tests/run_experiments.py` with `--pause` so it prompts you between scenarios and before runs 1–2 (for saving Wireshark `.pcap` files):
+
+```powershell
+python tests/run_experiments.py --scenario baseline --runs 5 --pause
+python tests/run_experiments.py --scenario worker_crash --runs 5 --pause
+python tests/run_experiments.py --scenario severe_loss --runs 5 --pause
+python tests/run_experiments.py --scenario delayed_acks --runs 5 --pause
 ```
 
-The script should exit with code `0` on success and `1` on failure.
+### Clumsy Settings (Windows)
 
-### Configurable options
+| Scenario | Clumsy Setting |
+|---|---|
+| `baseline` | OFF |
+| `worker_crash` | OFF (Worker 1 is hard-killed automatically mid-run) |
+| `severe_loss` | Filter: `udp and (udp.DstPort == 12000 or udp.SrcPort == 12000)` → **Drop** `10.0%` (Inbound & Outbound) |
+| `delayed_acks` | Filter: `udp and udp.SrcPort == 12000` → **Lag** `150 ms` (Outbound) |
 
-The baseline supports the following options, if implemented by the script:
+### Wireshark Capture Steps (Windows)
 
-| Option | Description | Default |
-|---|---|---:|
-| `--workers` | Number of Workers | `4` |
-| `--tasks` | Number of tasks | `1000` |
-| `--port` | UDP port used by the server | `12000` |
+1. Open Wireshark and select **Adapter for loopback traffic capture** (Npcap).
+2. Set capture filter: `udp port 12000`.
+3. Capture at least **2 runs per scenario** (8 `.pcap` files total) and save them in `captures/`:
+   - `captures/baseline_run1.pcap`, `captures/baseline_run2.pcap`
+   - `captures/worker_crash_run1.pcap`, `captures/worker_crash_run2.pcap`
+   - `captures/severe_loss_run1.pcap`, `captures/severe_loss_run2.pcap`
+   - `captures/delayed_acks_run1.pcap`, `captures/delayed_acks_run2.pcap`
 
-Run commands from the project root to ensure Python imports resolve correctly.
+RMSH packets start with the magic bytes `52 4a` (`RJ`). Refer to `docs/mini_rfc.md` for the exact header layout.
 
-## 5. Running the Server and Workers Manually
+## 6. Running on Linux (`tc` / `netem`)
 
-For manual execution, start the server in one terminal and each Worker in a separate terminal. Run every command from the project root.
+Exact `netem` commands (replace `lo` with your network interface if running across hosts):
+
+- **Severe Loss (`loss 10%`):**
+  ```bash
+  sudo tc qdisc add dev lo root netem loss 10%
+  ```
+- **Delayed ACKs (`delay 150ms` on server outbound UDP port 12000):**
+  ```bash
+  sudo tc qdisc add dev lo root handle 1: prio
+  sudo tc qdisc add dev lo parent 1:3 handle 30: netem delay 150ms
+  sudo tc filter add dev lo protocol ip parent 1:0 prio 3 u32 \
+      match ip protocol 17 0xff match ip sport 12000 0xffff flowid 1:3
+  ```
+- **Remove all `netem` rules:**
+  ```bash
+  sudo tc qdisc del dev lo root
+  ```
+
+Helper scripts are included in `scripts/`:
+
+```bash
+# apply or clear a single profile manually
+sudo ./scripts/netem_setup.sh severe_loss lo
+sudo ./scripts/netem_setup.sh delayed_acks lo 12000
+sudo ./scripts/netem_setup.sh clear lo
+
+# run all 4 scenarios (5 runs each + tcpdump captures for runs 1-2)
+sudo ./scripts/run_experiments.sh lo 12000
+```
+
+## 7. Running Server and Workers Manually
 
 **Terminal 1 — Command Hub**
 
 ```bash
-python -m server.server --port 12000 --tasks 1000
+python -m server.server --port 12000 --tasks 1000 --seed 1 --metrics logs/server_metrics.csv
 ```
 
-**Terminal 2 — Worker 1**
+**Terminals 2–5 — Workers 1 to 4**
 
 ```bash
-python -m worker.client --server localhost --port 12000 --log logs/worker_1.csv
+python -m worker.client --server localhost --port 12000 --log logs/worker_1.csv --stats logs/stats_worker_1.csv
 ```
 
-**Terminal 3 — Worker 2**
+Verify results after a manual run:
 
 ```bash
-python -m worker.client --server localhost --port 12000 --log logs/worker_2.csv
+python -m tests.test_results --logs logs --tasks 1000
+# add --allow-reassigned for worker_crash / severe_loss / delayed_acks
 ```
 
-Repeat the Worker command for Workers 3 and 4, using a different log filename for each Worker.
+## 8. Logs and Measurement Outputs
 
-After the run, execute the result and protocol tests:
-
-```bash
-python -m tests.test_results
-python -m tests.test_protocol
-```
-
-### Command-line options
-
-The server supports options including `--host`, `--port`, `--tasks`, `--range`, `--seed`, `--log`, `--results`, and `--idle-timeout`.
-
-The Worker supports options including `--server`, `--port`, `--log`, `--timeout`, `--max-retries`, `--heartbeat`, and `--idle-timeout`.
-
-Refer to the corresponding script's argument definitions for exact defaults and supported options.
-
-## 6. Logs and Results
-
-The `logs/` directory contains CSV files generated during execution. The logs are overwritten on each run.
-
-### Packet-event logs
-
-Files such as `server.csv` and `worker_N.csv` record packet events using this schema:
-
-```text
-timestamp,direction,msg_type,task_id,worker_id,attempt,payload_len,peer
-```
-
-| Field | Meaning |
-|---|---|
-| `timestamp` | Unix timestamp of the event |
-| `direction` | `SEND` or `RECV` |
-| `msg_type` | Protocol message type |
-| `task_id` | Associated task identifier |
-| `worker_id` | Associated Worker identifier |
-| `attempt` | Task attempt number |
-| `payload_len` | Payload length in bytes |
-| `peer` | Remote IP address and port |
-
-### Task-result log
-
-`results.csv` records accepted task results:
-
-```text
-task_id,worker_id,attempt,found,value,correct
-```
-
-These records allow the baseline test to verify task completion and result correctness.
-
-## 7. Packet Capture (Wireshark / tcpdump)
-
-Packet captures can be used to inspect UDP exchanges independently of the application's CSV logs. This section is included to prepare for the network experiments required in later project phases.
-
-### Linux / WSL2
-
-Start the capture before running the baseline:
-
-```bash
-sudo tcpdump -i lo -w captures/baseline.pcap udp port 12000
-```
-
-Stop the capture after the test finishes.
-
-### Windows
-
-1. Open Wireshark with Npcap installed.
-2. Select the loopback capture adapter.
-3. Apply the capture filter `udp port 12000`.
-4. Start capturing, run the baseline, then stop the capture.
-5. Save the capture as `captures/baseline.pcap`.
-
-Wireshark does not automatically decode the custom RJDAP-FD header. The UDP payload begins with the magic bytes `52 4a` (ASCII `RJ`). Refer to the Mini-RFC in `docs/` for the header layout.
-
-## 8. Phase 1 Scope and Limitations
-
-The Phase 1 prototype focuses on initialization, task dispatch, result delivery, acknowledgements, duplicate-result suppression, and logging.
-
-The following features are deferred to Phase 2:
-
-- Timeout-based task reassignment
-- Worker-crash detection based on missed heartbeats
-- Adaptive timeout mechanisms
-- Payload fragmentation
-- Network impairment experiments using `netem`
-
-In Phase 1, a Worker retransmits its result after a fixed 200 ms acknowledgement timeout, and the server suppresses duplicate results using the task identifier.
-
----
-
-**End of README — RMSH, Phase 1 Prototype**
+- **Packet logs (`server.csv`, `worker_N.csv`):**
+  `timestamp,direction,msg_type,task_id,worker_id,attempt,payload_len,peer`
+- **Accepted task results (`results.csv`):**
+  `task_id,worker_id,attempt,found,value,correct`
+- **Server metrics (`server_metrics.csv`):**
+  `total_completion_time_ms,reassigned_task_count,duplicate_results_dropped,tasks_completed,wrong_results,malformed_packets,workers_joined`
+- **Worker stats (`stats_worker_N.csv`):**
+  `worker_id,tasks_done,compute_time_ms,idle_time_ms,total_time_ms`
+- **Experiment outputs (`results/`):**
+  - `results/<scenario>/runs.csv` — raw values for all 5 runs (`seed` 1..5)
+  - `results/summary.csv` — aggregated `min`, `median`, and `max` per metric per scenario
